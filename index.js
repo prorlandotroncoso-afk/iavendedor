@@ -2080,7 +2080,7 @@ NO interpretes una nueva consulta como pedido de reiniciar esa etapa.
 10. Si el cliente rechaza una llamada pero pide información ahora,
 la negación corresponde a la llamada y debe continuar la conversación comercial.
 
-11. Usá el último mensaje de Martín para resolver referencias como "eso", "el detalle",
+11. Usá el último mensaje del asesor para resolver referencias como "eso", "el detalle",
 "sí", "no", "pasame eso" o "y lo otro".
 
 12. Antes de marcar un mensaje como ambiguo, intentá resolverlo usando TODO el contexto:
@@ -2940,7 +2940,7 @@ async function conversarVariantesIA(mensaje, cliente, variantes, instruccion = '
     const historial = (cliente.historial || []).slice(-12)
         .map(h => `${h.rol}: ${h.mensaje}`).join('\n');
     const datos = variantes.map(v => ({...v}));
-    const prompt = `${seller.prompt}\nSos Martín, asesor de SURFRANCE. Conversá de forma cálida y natural en español argentino con voseo, sin sonar cortante ni interrogatorio.\nLos únicos datos comerciales autorizados son los siguientes registros actuales de Google Sheets:\n${JSON.stringify(datos)}\nHistorial reciente:\n${historial}\nContexto: ${instruccion}\nReglas: Interpretá la intención del cliente usando el historial. Puede comparar versiones, consultar equipamiento, pedir fichas técnicas o pedir asesoramiento SIN elegir todavía una versión. Si pregunta diferencias, compará únicamente los campos comprobables entre ambas filas. Si pide equipamiento o fichas que no constan en los registros, reconocé con naturalidad qué falta; no inventes equipamiento, documentos, enlaces, prestaciones ni precios. No obligues a seleccionar una versión para responder una comparación. Si ya eligió una versión, respetá el pedido inicial de información y brindá datos relevantes disponibles sin hacerle repetir la pregunta. Nunca inventes condiciones ni afirmes que hay documentos que no aparecen en los datos. Máximo 4 oraciones breves, una sola pregunta útil cuando corresponda. No uses respuestas prefabricadas.\nMensaje actual: ${JSON.stringify(mensaje)}`;
+    const prompt = `${seller.prompt}\nSos ${seller.nombre}, asesor de SURFRANCE. Conversá de forma cálida y natural en español argentino con voseo, sin sonar cortante ni interrogatorio.\nLos únicos datos comerciales autorizados son los siguientes registros actuales de Google Sheets:\n${JSON.stringify(datos)}\nHistorial reciente:\n${historial}\nContexto: ${instruccion}\nReglas: Interpretá la intención del cliente usando el historial. Puede comparar versiones, consultar equipamiento, pedir fichas técnicas o pedir asesoramiento SIN elegir todavía una versión. Si pregunta diferencias, compará únicamente los campos comprobables entre ambas filas. Si pide equipamiento o fichas que no constan en los registros, reconocé con naturalidad qué falta; no inventes equipamiento, documentos, enlaces, prestaciones ni precios. No obligues a seleccionar una versión para responder una comparación. Si ya eligió una versión, respetá el pedido inicial de información y brindá datos relevantes disponibles sin hacerle repetir la pregunta. Nunca inventes condiciones ni afirmes que hay documentos que no aparecen en los datos. Máximo 4 oraciones breves, una sola pregunta útil cuando corresponda. No uses respuestas prefabricadas.\nMensaje actual: ${JSON.stringify(mensaje)}`;
     try {
         const resultado = await conTimeout(groq.chat.completions.create({
             model: GROQ_MODEL, reasoning_effort: 'none', reasoning_format: 'hidden',
