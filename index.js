@@ -5,6 +5,7 @@
 // ============================================================
 
 import express from 'express';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import Groq from 'groq-sdk';
@@ -58,7 +59,13 @@ dotenv.config();
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({
+    verify(req, res, buf) {
+        if (req.method === 'POST' && req.path === '/webhook') {
+            req.rawMetaBody = Buffer.from(buf);
+        }
+    }
+}));
 app.use(express.static('public'));
 
 
@@ -409,6 +416,8 @@ async function cargarMemoriaPersistente(telefono, cliente) {
         guardarHistorial(cliente, 'contexto',
             `Resumen de la última intervención humana: ${String(m.resumenIntervencionHumana)}`);
     }
+
+    if (getModoAtencion(clave) !== 'IA') return;
 
     const modo = String(m.modo || 'IA').toUpperCase();
     const reactivar = m.reactivarDespuesDe ? new Date(m.reactivarDespuesDe).getTime() : 0;
@@ -5057,6 +5066,7 @@ app.get(
 
         if (
             mode === 'subscribe' &&
+            Boolean(WHATSAPP_VERIFY_TOKEN) &&
             token === WHATSAPP_VERIFY_TOKEN
         ) {
 
@@ -5097,127 +5107,80 @@ app.get(
 // conversación y además usaría la antigua ruta directa de Cloud API.
 // ============================================================
 
-app.post(
-    '/webhook',
-    async (req, res) => {
+// La identidad del webhook es independiente de las credenciales de envío antiguas.
+const META_APP_SECRET = process.env.META_APP_SECRET;
+const META_WEBHOOK_WABA_ID = process.env.META_WEBHOOK_WABA_ID;
+const META_WEBHOOK_PHONE_NUMBER_ID = process.env.META_WEBHOOK_PHONE_NUMBER_ID;
+const echoesProcesados = new Map();
 
-        res.sendStatus(200);
+function firmaMetaValida(req) {
+    const firma = req.get('X-Hub-Signature-256') || '';
+    if (!META_APP_SECRET || !Buffer.isBuffer(req.rawMetaBody) ||
+        !/^sha256=[a-fA-F0-9]{64}$/.test(firma)) return false;
+    const esperada = createHmac('sha256', META_APP_SECRET)
+        .update(req.rawMetaBody).digest();
+    return timingSafeEqual(esperada, Buffer.from(firma.slice(7), 'hex'));
+}
 
-        const body =
-            req.body;
-
-        const change =
-            body?.entry?.[0]
-                ?.changes?.[0];
-
-        const field =
-            change?.field;
-
-        const value =
-            change?.value;
-
-        console.log(
-            '📡 WEBHOOK META RECIBIDO:',
-            field || 'sin campo'
-        );
-
-        // --------------------------------------------------------
-        // TOMA HUMANA DESDE WHATSAPP BUSINESS APP
-        // --------------------------------------------------------
-        //
-        // Meta envía smb_message_echoes cuando el negocio escribe
-        // desde WhatsApp Business App o un dispositivo vinculado.
-        // "to" es el teléfono real del cliente.
-        // --------------------------------------------------------
-
-        if (
-            field === 'smb_message_echoes' &&
-            Array.isArray(value?.message_echoes)
-        ) {
-
-            for (
-                const echo
-                of value.message_echoes
-            ) {
-
-                const telefonoCliente =
-                    normalizarTelefono(
-                        echo?.to
-                    );
-
-                if (!telefonoCliente) {
-                    continue;
-                }
-
-                const textoHumano =
-                    echo?.text?.body || '';
-
-                // Diagnóstico sin exponer el texto ni credenciales: el evento
-                // echo no demuestra por sí solo quién originó el mensaje.
-                console.log('🔎 Echo WhatsApp Business:', JSON.stringify({
-                    destinatario: telefonoCliente,
-                    messageId: echo?.id || null,
-                    tipo: echo?.type || null,
-                    tieneTexto: Boolean(textoHumano)
-                }));
-
-                const clienteHumano = getCliente(telefonoCliente);
-                await cargarMemoriaPersistente(telefonoCliente, clienteHumano);
-
-                registrarHistorialHumano(
-                    telefonoCliente,
-                    'humano',
-                    textoHumano
-                );
-
-                if (esFraseCierreHumano(textoHumano)) {
-                    setModoAtencion(
-                        telefonoCliente,
-                        'ESPERA'
-                    );
-
-                    console.log(
-                        `⏳ Cierre humano detectado para ${telefonoCliente}. Martín esperará ${MINUTOS_REACTIVACION} minutos de silencio.`
-                    );
-                } else {
-                    setModoAtencion(
-                        telefonoCliente,
-                        'HUMANO'
-                    );
-
-                    console.log(
-                        `👤 Toma humana detectada desde WhatsApp Business para ${telefonoCliente}`
-                    );
-                }
-
-                await guardarMemoriaPersistente(
-                    telefonoCliente,
-                    clienteHumano
-                );
-            }
-
-            return;
-        }
-
-        // --------------------------------------------------------
-        // MENSAJES DEL CLIENTE
-        // --------------------------------------------------------
-        //
-        // ManyChat es el único canal que debe enviarlos a Martín.
-        // Meta también puede notificarlos aquí porque la app está
-        // suscripta a "messages", pero se ignoran deliberadamente.
-        // --------------------------------------------------------
-
-        if (field === 'messages') {
-
-            console.log(
-                'ℹ️ Evento messages de Meta ignorado: lo procesa ManyChat'
-            );
-
-            return;
-        }
+app.post('/webhook', async (req, res) => {
+    if (!firmaMetaValida(req)) return res.sendStatus(403);
+    if (!META_WEBHOOK_WABA_ID || !META_WEBHOOK_PHONE_NUMBER_ID) {
+        console.warn('⚠️ Webhook Meta: falta configurar identidad de WhatsApp');
+        return res.sendStatus(503);
     }
-);
+    if (req.body?.object !== 'whatsapp_business_account') return res.sendStatus(400);
+    try {
+        for (const entry of Array.isArray(req.body.entry) ? req.body.entry : []) {
+            if (String(entry?.id) !== META_WEBHOOK_WABA_ID) continue;
+            for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
+                const value = change?.value;
+                if (String(value?.metadata?.phone_number_id) !== META_WEBHOOK_PHONE_NUMBER_ID) continue;
+                console.log('📡 WEBHOOK META RECIBIDO:', change.field);
+                if (change.field !== 'smb_message_echoes' || !Array.isArray(value.message_echoes)) continue;
+                for (const echo of value.message_echoes) {
+                    const telefono = normalizarTelefono(echo?.to);
+                    const id = typeof echo?.id === 'string' ? echo.id : '';
+                    const fecha = Number(echo?.timestamp) * 1000;
+                    const ahora = Date.now();
+                    if (!telefono || !id || !Number.isFinite(fecha) || fecha > ahora + 60000 ||
+                        fecha + MINUTOS_REACTIVACION * 60000 <= ahora) continue;
+                    for (const [k, vencimiento] of echoesProcesados) {
+                        if (vencimiento <= ahora) echoesProcesados.delete(k);
+                    }
+                    if (echoesProcesados.has(id)) continue;
+                    echoesProcesados.set(id, fecha + MINUTOS_REACTIVACION * 60000);
+                    const texto = echo?.text?.body || '';
+                    const estado = getEstadoAtencion(telefono);
+                    const vencimiento = Math.max(estado.reactivarDespuesDe || 0,
+                        fecha + MINUTOS_REACTIVACION * 60000);
+                    const modo = esFraseCierreHumano(texto) ? 'ESPERA' : 'HUMANO';
+                    // Suspender inmediatamente, incluso si ManyChat está preparando una respuesta.
+                    setModoAtencion(telefono, modo, { reactivarDespuesDe: vencimiento });
+                    try {
+                        const cliente = getCliente(telefono);
+                        await cargarMemoriaPersistente(telefono, cliente);
+                        // La recuperación de memoria puede restaurar un modo anterior.
+                        setModoAtencion(telefono, modo, { reactivarDespuesDe: Math.max(vencimiento,
+                            getEstadoAtencion(telefono).reactivarDespuesDe || 0) });
+                        registrarHistorialHumano(telefono, 'humano', texto);
+                        console.log(`👤 Toma humana detectada desde WhatsApp Business para ${telefono}`);
+                        if (!await guardarMemoriaPersistente(telefono, cliente)) {
+                            echoesProcesados.delete(id);
+                            return res.sendStatus(503);
+                        }
+                    } catch (error) {
+                        echoesProcesados.delete(id);
+                        throw error;
+                    }
+                }
+            }
+        }
+        return res.sendStatus(200);
+    } catch (error) {
+        console.error('⚠️ Error procesando webhook Meta:', error.message);
+        return res.sendStatus(503);
+    }
+});
 
 
 // ============================================================
