@@ -328,7 +328,7 @@ async function leerMemoriaSheets(telefono) {
         const url = `${MARTIN_SHEETS_WEBAPP_URL}?action=memoria&telefono=${encodeURIComponent(clave)}`;
         // Abort real de la consulta y límite que incluye también leer el JSON.
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 1800);
+        const timer = setTimeout(() => controller.abort(), 3500);
         try {
             const r = await fetch(url, { signal: controller.signal });
             const data = await r.json();
