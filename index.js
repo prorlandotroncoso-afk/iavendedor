@@ -75,6 +75,10 @@ app.use(express.static('public'));
 
 const seller = await loadSeller();
 
+// Identidad independiente del nombre interno de la carpeta del seller.
+const ASESOR_ID = String(process.env.ASESOR_ID || 'cristian').trim();
+if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(ASESOR_ID)) throw new Error('ASESOR_ID invalido');
+
 const groq = new Groq({
     apiKey: process.env.GROQ_API_KEY
 });
@@ -332,7 +336,7 @@ async function leerMemoriaSheets(telefono) {
     const clave = normalizarTelefono(telefono);
     if (!clave) return null;
     try {
-        const url = `${MARTIN_SHEETS_WEBAPP_URL}?action=memoria&telefono=${encodeURIComponent(clave)}`;
+        const url = `${MARTIN_SHEETS_WEBAPP_URL}?action=memoria&telefono=${encodeURIComponent(clave)}&asesorId=${encodeURIComponent(ASESOR_ID)}`;
         // Abort real de la consulta y límite que incluye también leer el JSON.
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 3500);
@@ -359,7 +363,7 @@ async function escribirMemoriaSheets(memoria) {
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify({
                 action: 'guardarMemoria',
-                memoria: { ...memoria, telefono: clave }
+                memoria: { ...memoria, telefono: clave, asesorId: ASESOR_ID }
             })
         });
         const data = await r.json();
@@ -825,6 +829,7 @@ async function sincronizarLeadWhatsApp(
                 .slice(0, 1500);
 
         await guardarLeadEnSheets({
+            asesorId: ASESOR_ID,
 
             telefono:
                 String(
