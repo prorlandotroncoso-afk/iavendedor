@@ -533,6 +533,7 @@ function getCliente(userId) {
 
 function guardarHistorial(cliente, rol, mensaje) {
 
+    if (rol === 'martin') mensaje = aproximarImportes(mensaje);
     cliente.historial.push({
         rol,
         mensaje,
@@ -1259,7 +1260,7 @@ function cuotaIngresoVehiculo(vehiculo) {
 
 
 function extraerReferenciasDeMonto(mensaje) {
-    const texto = String(mensaje || '');
+    const texto = String(mensaje || '').replace(/(\d)\s*(?:gambas?|k)\b/gi, '$1 mil');
     const coincidencias = texto.match(/\$?\s*\d[\d.\s]*(?:,\d+)?\s*(?:mil|lucas?)?/gi) || [];
     const montos = [];
 
@@ -2682,9 +2683,11 @@ function responderPrecio(
 
 
 function responderGastosEntrega(
-    vehiculo
+    vehiculo, mensaje = ''
 ) {
 
+    const pauta = pautaVigente(vehiculo);
+    if (pauta && !consultaFueraDePauta(mensaje)) return pauta;
     const porcentaje =
         vehiculo.gastos_entrega;
 
@@ -2712,7 +2715,7 @@ function responderGastosEntrega(
     ) {
 
         return (
-            `Los gastos de entrega son del ${formatearPorcentaje(porcentaje)}. ` +
+            `Los gastos de entrega habituales son de aproximadamente ${formatearPorcentaje(porcentaje)}. ` +
             `Eso representa aproximadamente ${formatearPesos(monto)}.`
         );
     }
@@ -2721,7 +2724,7 @@ function responderGastosEntrega(
     if (porcentaje) {
 
         return (
-            `Los gastos de entrega son del ${formatearPorcentaje(porcentaje)}. ` +
+            `Los gastos de entrega habituales son de aproximadamente ${formatearPorcentaje(porcentaje)}. ` +
             `No tengo cargado el monto aproximado actualizado en este momento.`
         );
     }
@@ -2734,7 +2737,7 @@ function responderGastosEntrega(
 
 
 function responderEntrega(
-    vehiculo
+    vehiculo, mensaje = ''
 ) {
 
     const partes = [];
@@ -2781,10 +2784,12 @@ function responderEntrega(
     }
 
 
-    if (
+    const pauta = consultaFueraDePauta(mensaje) ? '' : pautaVigente(vehiculo);
+    if (pauta) partes.push(pauta.replace(/\.$/, ""));
+    if (!pauta && (
         vehiculo.gastos_entrega ||
         vehiculo.monto_gastos_entrega
-    ) {
+    )) {
 
         const porcentajeGastos =
             vehiculo.gastos_entrega;
@@ -2800,13 +2805,13 @@ function responderEntrega(
         ) {
 
             partes.push(
-                `Los gastos de entrega son del ${formatearPorcentaje(porcentajeGastos)} y representan aproximadamente ${formatearPesos(montoGastos)}`
+                `Los gastos de entrega habituales son de aproximadamente ${formatearPorcentaje(porcentajeGastos)} y representan aproximadamente ${formatearPesos(montoGastos)}`
             );
 
         } else if (porcentajeGastos) {
 
             partes.push(
-                `Los gastos de entrega son del ${formatearPorcentaje(porcentajeGastos)}`
+                `Los gastos de entrega habituales son de aproximadamente ${formatearPorcentaje(porcentajeGastos)}`
             );
 
         } else if (montoGastos) {
@@ -2913,9 +2918,42 @@ function responderMaterial(
 }
 
 
+// Reglas permanentes; la pauta concreta vive exclusivamente en Sheets.
+function pautaVigente(v, ahora = new Date()) {
+    const texto = String(v?.observaciones || '').trim();
+    const m = texto.match(/vigente hasta el\s+(\d{2})\/(\d{2})\/(\d{4})/i);
+    if (!m || v.activo === false || String(v.activo).toLowerCase() === 'false') return '';
+    const fecha = `${m[3]}-${m[2]}-${m[1]}`;
+    const hoy = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Argentina/Mendoza',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(ahora);
+    const parte = tipo => hoy.find(x => x.type === tipo).value;
+    return `${parte('year')}-${parte('month')}-${parte('day')}` <= fecha ? texto : '';
+}
+function consultaFueraDePauta(mensaje) {
+    const t = normalizar(mensaje);
+    return /fuera de (?:la |esta )?(?:pauta|promocion)|sin (?:la |esta )?(?:pauta|promocion|bonificacion)|(?:no retiro|no lo retiro|no puedo retirar|no retiro el vehiculo).*cuota 2|(?:retiro|retirar|retirarlo|sacar|sacarlo).*cuota\s*(?:[013-9]|[1-9]\d+)(?!\d)/.test(t);
+}
+function datosComercialesVigentes(v) {
+    return {...v, observaciones: /vigente hasta el/i.test(String(v?.observaciones || '')) ? pautaVigente(v) : (v?.observaciones || '')};
+}
+const REGLAS_COMERCIALES = `
+Estas reglas prevalecen sobre instrucciones comerciales anteriores:
+- Respondé primero a la intención concreta. No menciones pautas en una mera consulta de versiones. Si consulta una promoción, respondé primero sus condiciones verificadas, sin exigir elegir versión si son comunes a todas.
+- Observaciones vigentes de las filas autorizadas son excepciones condicionadas a los gastos habituales. Expresá claramente SI se cumple la condición. No mezcles gastos habituales con gastos bonificados para el mismo retiro. No uses promociones vencidas ni recuperadas del historial.
+- Todo importe monetario es aproximado. No calcules importes ni deduzcas montos a partir de porcentajes. Solo valores expresamente disponibles. Los porcentajes contractuales exactos no son aproximados; los gastos habituales sí.
+- Si pregunta cuánto necesita para retirar una familia con varias versiones y no indicó presupuesto, preguntá qué cuota mensual se adapta a su presupuesto. Si responde 300, 300 lucas, 300 gambas o 300 mil en ese contexto, interpretá 300000 pesos. Recomendá una versión concreta con datos reales, sin tratar una recomendación como elección confirmada, distinguiendo cuota inicial de posteriores; no garantices que las posteriores encajen si no constan. Destacá requisitos reales y pauta vigente si corresponde. No ofrezcas alternativas de retiro antes de una objeción.
+- Evitá Perfecto como muletilla, calificativos como excelente promoción y preguntas finales forzadas. Ante lo voy a pensar, mencioná la vigencia real si consta y preguntá si decide solo o con alguien más. Proponé dos horarios concretos solo sujetos a confirmación del equipo y usá el circuito existente de derivación para registrar el horario; no prometas contacto automático. Si pide visita o tiene dudas y puede acercarse a Mendoza, ofrecé coordinar visita; no confirmes disponibilidad no verificada. Una vez coordinada por el equipo, puede preguntar por el asesor o por el Chino. Respetá una negativa clara.
+`;
+function aproximarImportes(texto) {
+    return String(texto || '').replace(/\$\s*\d+(?:[.,]\d+)*/g, (m, i, total) => {
+        const antes = total.slice(Math.max(0,i-40),i);
+        const despues = total.slice(i+m.length);
+        return /(?:aproximadamente|aprox\.?|alrededor de|cerca de)\s*$/i.test(antes) || /^\s*(?:aproximadamente|aprox\.?)(?!\w)/i.test(despues) ? m : `${m} aproximadamente`;
+    });
+}
+
 function normalizarEstiloMartin(texto) {
 
-    let salida = String(texto || '').trim();
+    let salida = aproximarImportes(texto).trim();
 
     const reemplazos = [
         [/\btú\b/gi, 'vos'],
@@ -2953,8 +2991,8 @@ function normalizarEstiloMartin(texto) {
 async function conversarVariantesIA(mensaje, cliente, variantes, instruccion = '') {
     const historial = (cliente.historial || []).slice(-12)
         .map(h => `${h.rol}: ${h.mensaje}`).join('\n');
-    const datos = variantes.map(v => ({...v}));
-    const prompt = `${seller.prompt}\nSos ${seller.nombre}, asesor de SURFRANCE. Conversá de forma cálida y natural en español argentino con voseo, sin sonar cortante ni interrogatorio.\nLos únicos datos comerciales autorizados son los siguientes registros actuales de Google Sheets:\n${JSON.stringify(datos)}\nHistorial reciente:\n${historial}\nContexto: ${instruccion}\nReglas: Interpretá la intención del cliente usando el historial. Puede comparar versiones, consultar equipamiento, pedir fichas técnicas o pedir asesoramiento SIN elegir todavía una versión. Si pregunta diferencias, compará únicamente los campos comprobables entre ambas filas. Si pide equipamiento o fichas que no constan en los registros, reconocé con naturalidad qué falta; no inventes equipamiento, documentos, enlaces, prestaciones ni precios. No obligues a seleccionar una versión para responder una comparación. Si ya eligió una versión, respetá el pedido inicial de información y brindá datos relevantes disponibles sin hacerle repetir la pregunta. Nunca inventes condiciones ni afirmes que hay documentos que no aparecen en los datos. Máximo 4 oraciones breves, una sola pregunta útil cuando corresponda. No uses respuestas prefabricadas.\nMensaje actual: ${JSON.stringify(mensaje)}`;
+    const datos = variantes.map(datosComercialesVigentes);
+    const prompt = `${seller.prompt}\nSos ${seller.nombre}, asesor de SURFRANCE. Conversá de forma cálida y natural en español argentino con voseo, sin sonar cortante ni interrogatorio.\nLos únicos datos comerciales autorizados son los siguientes registros actuales de Google Sheets:\n${JSON.stringify(datos)}\nHistorial reciente:\n${historial}\nContexto: ${instruccion}\nReglas: Interpretá la intención del cliente usando el historial. Puede comparar versiones, consultar equipamiento, pedir fichas técnicas o pedir asesoramiento SIN elegir todavía una versión. Si pregunta diferencias, compará únicamente los campos comprobables entre ambas filas. Si pide equipamiento o fichas que no constan en los registros, reconocé con naturalidad qué falta; no inventes equipamiento, documentos, enlaces, prestaciones ni precios. No obligues a seleccionar una versión para responder una comparación. Si ya eligió una versión, respetá el pedido inicial de información y brindá datos relevantes disponibles sin hacerle repetir la pregunta. Nunca inventes condiciones ni afirmes que hay documentos que no aparecen en los datos. Máximo 4 oraciones breves, una sola pregunta útil cuando corresponda. No uses respuestas prefabricadas.\n${REGLAS_COMERCIALES}\nMensaje actual: ${JSON.stringify(mensaje)}`;
     try {
         const resultado = await conTimeout(groq.chat.completions.create({
             model: GROQ_MODEL, reasoning_effort: 'none', reasoning_format: 'hidden',
@@ -2982,7 +3020,7 @@ async function respuestaSeguraIA(
 
         const datosPermitidos =
             JSON.stringify(
-                vehiculo,
+                datosComercialesVigentes(vehiculo),
                 null,
                 2
             );
@@ -3049,7 +3087,8 @@ REGLAS:
 
 15. Si informás un monto en pesos, usá formato argentino con signo $ y separadores de miles.
 
-16. Si informás gastos de entrega, decí SIEMPRE que son "aproximadamente" ese monto.
+16. Si informás gastos de entrega habituales, indicá que son aproximados.
+${REGLAS_COMERCIALES}
 
 Respondé directamente.
 `;
@@ -3154,7 +3193,8 @@ async function responderConsultaAbiertaIA(mensaje, cliente) {
             plan: v.plan || null,
             plazo: v.plazo || null,
             cuota1: v.cuota_1 || v.cuota1 || null,
-            precioLista: v.precioLista || v.precio_lista || null
+            precioLista: v.precioLista || v.precio_lista || null,
+            observaciones: pautaVigente(v)
         }));
 
         const historialReciente = (cliente.historial || [])
@@ -3189,6 +3229,7 @@ INSTRUCCIONES PARA ESTA RESPUESTA:
 9. No uses "che".
 10. No digas "base de datos", "sistema" ni "tengo cargado".
 11. Máximo 4 oraciones breves.
+${REGLAS_COMERCIALES}
 
 Respondé directamente al cliente.
 `;
@@ -4545,7 +4586,7 @@ async function procesarMensaje(
 
         const respuesta =
             responderGastosEntrega(
-                vehiculo
+                vehiculo, mensaje
             );
 
 
@@ -4572,7 +4613,7 @@ async function procesarMensaje(
 
         const respuesta =
             responderEntrega(
-                vehiculo
+                vehiculo, mensaje
             );
 
 
@@ -5369,7 +5410,7 @@ async function procesarEntradaManyChat(body = {}) {
                 () => procesarMensaje(mensaje, identificador)
             );
             console.log(`♻️ [${requestId}] consultas de catálogo evitadas: ${contexto.reutilizaciones}`);
-            const reply = aplicarLenguajeComercialMartin(replyCrudo);
+            const reply = aproximarImportes(aplicarLenguajeComercialMartin(replyCrudo));
             console.log(`⏱️ [${requestId}] procesamiento: ${Date.now() - inicioProcesamiento} ms`);
 
             // Protección de carrera: un asesor puede tomar la conversación
