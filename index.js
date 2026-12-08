@@ -1291,6 +1291,32 @@ function extraerReferenciasDeMonto(mensaje) {
 }
 
 
+function consultaPresupuestoRetiro(mensaje) {
+    const t = normalizar(mensaje);
+    return /\b(retirar|retirarlo|retiro|sacar|sacarlo)\b/.test(t) && /\b(cuanto|monto|pagar|necesito|necesitaria|dinero|plata)\b/.test(t) && !/\b(gastos|bonific|promocion|contado|directa)\w*/.test(t) && !/cuota\s+\d/.test(t);
+}
+function consultaPautaExplicita(mensaje) {
+    return /\b(promocion|pauta|bonific\w*|gastos de entrega)\b/.test(normalizar(mensaje));
+}
+function respuestaPautaComun(vehiculos, mensaje) {
+    if (!consultaPautaExplicita(mensaje) || consultaFueraDePauta(mensaje) || !vehiculos.length) return '';
+    const pautas = vehiculos.map(v => pautaVigente(v));
+    if (!pautas[0] || !pautas.every(p => p === pautas[0])) return '';
+    const requisitos = vehiculos.length === 1 && pideRequisitosParaEmpezar(mensaje) ? textoIngresoComercial(vehiculos[0]) : '';
+    return [pautas[0], requisitos].filter(Boolean).join(' ');
+}
+function textoIngresoComercial(v) {
+    const requisitos = v.requisitos || (v.soloDNI ? 'DNI' : '');
+    const cuota = cuotaIngresoVehiculo(v);
+    return [requisitos ? `Para ingresar necesitás ${requisitos}.` : '', cuota > 0 ? `La primera cuota es de ${formatearPesos(cuota)} aproximadamente.` : ''].filter(Boolean).join(' ');
+}
+function preguntaPresupuestoRetiro() {
+    return 'Para orientarte mejor, ¿qué monto de cuota mensual se adapta a tu presupuesto? Así puedo recomendarte la versión que más te convenga.';
+}
+function respuestaVersionComercial(v) {
+    return [`Te recomendaría el ${nombreVehiculo(v)}.`, textoIngresoComercial(v), pautaVigente(v)].filter(Boolean).join(' ');
+}
+
 function seleccionarVariantePorContexto(mensaje, vehiculos = [], ultimaRespuestaMartin = '') {
     if (!Array.isArray(vehiculos) || vehiculos.length === 0) return null;
 
@@ -1345,6 +1371,13 @@ function seleccionarVariantePorContexto(mensaje, vehiculos = [], ultimaRespuesta
             const empatadas = conCuota.filter(x => x.cuota === minimo);
             if (empatadas.length === 1) return empatadas[0].vehiculo;
         }
+    }
+
+    // Presupuesto mensual: reutiliza el selector y los importes reales.
+    if (/cuota mensual.*(?:adapta|presupuesto)|cuota.*(?:queda bien|destinar mensualmente)|presupuesto.*mensual/.test(respuestaAnterior) && /^\s*(?:la de\s+|hasta\s+|unos\s+)?\$?\s*\d[\d.,]*\s*(?:mil|lucas?|gambas?|k)?\s*$/i.test(mensaje)) {
+        const monto = extraerReferenciasDeMonto(mensaje)[0];
+        const opciones = vehiculos.filter(v => cuotaIngresoVehiculo(v) > 0 && cuotaIngresoVehiculo(v) <= monto).sort((a,b) => cuotaIngresoVehiculo(b)-cuotaIngresoVehiculo(a));
+        if (opciones.length && (opciones.length === 1 || cuotaIngresoVehiculo(opciones[0]) !== cuotaIngresoVehiculo(opciones[1]))) return opciones[0];
     }
 
     // 4) Referencia por monto: "$135.300", "135 mil", "135 lucas", etc.
@@ -3896,6 +3929,17 @@ async function procesarMensaje(
             cliente.modelo = null;
         } else {
 
+        const pautaComun = respuestaPautaComun(pendientes, mensaje);
+        if (pautaComun) { guardarHistorial(cliente, 'martin', pautaComun); return pautaComun; }
+        if (consultaPresupuestoRetiro(mensaje)) {
+            const respuesta = preguntaPresupuestoRetiro();
+            guardarHistorial(cliente, 'martin', respuesta); return respuesta;
+        }
+        if (/cuanto.*cuotas?|cuotas?.*cuanto/.test(normalizar(mensaje)) && !/detalle|restantes|posteriores/.test(normalizar(mensaje))) {
+            const respuesta = respuestaVariantesConCuotasNatural(pendientes, mensaje);
+            guardarHistorial(cliente, 'martin', respuesta); return respuesta;
+        }
+
         // Antes de pedir que repita el nombre de la versión, intentamos
         // entender cómo una persona se referiría naturalmente a las opciones
         // que Martín acaba de mostrar: por cuota, posición, versión o "la más barata".
@@ -3912,7 +3956,7 @@ async function procesarMensaje(
             cliente.esperandoRespuesta = null;
             cliente.opcionesEsperadas = [];
 
-            const respuesta = await conversarVariantesIA(mensaje, cliente, [elegida],
+            const respuesta = /cuota|presupuesto/.test(normalizar(cliente.ultimoMensajeMartin || '')) && extraerReferenciasDeMonto(mensaje).length ? respuestaVersionComercial(elegida) : await conversarVariantesIA(mensaje, cliente, [elegida],
                 'El cliente acaba de seleccionar esta versión. Conservá su solicitud previa de información, aunque haya sido anterior a la selección.');
 
             guardarHistorial(cliente, 'martin', respuesta);
@@ -4096,7 +4140,7 @@ async function procesarMensaje(
         const buscaCuotaAccesible =
             buscaCuotaDeIngresoAccesible(mensaje);
 
-        let respuesta = await conversarVariantesIA(mensaje, cliente, modelosDirectosIniciales,
+        let respuesta = respuestaPautaComun(modelosDirectosIniciales, mensaje) || (consultaPresupuestoRetiro(mensaje) ? preguntaPresupuestoRetiro() : '') || await conversarVariantesIA(mensaje, cliente, modelosDirectosIniciales,
             'Primera consulta por una familia con varias versiones. Comprendé su necesidad; si quiere comparar o busca cuota accesible, usá solo datos reales de estas filas.');
 
         // Si el cliente abrió el mensaje saludando, Martín también saluda.
@@ -4442,6 +4486,21 @@ async function procesarMensaje(
         return respuesta;
     }
 
+
+    const pautaSolicitada = respuestaPautaComun([vehiculo], mensaje);
+    if (pautaSolicitada) {
+        cliente.esperandoRespuesta = null;
+        cliente.opcionesEsperadas = [];
+        guardarHistorial(cliente, 'martin', pautaSolicitada);
+        return pautaSolicitada;
+    }
+    if (/^(dale|si|ok|bueno|claro|por favor)[.! ]*$/.test(normalizar(mensaje)) && /(?:explique|explico|pase|cuento).*?(?:requisitos|ingreso|dni)/.test(normalizar(cliente.ultimoMensajeMartin || ''))) {
+        cliente.esperandoRespuesta = null;
+        cliente.opcionesEsperadas = [];
+        const respuesta = textoIngresoComercial(vehiculo) || responderRequisitos(vehiculo);
+        guardarHistorial(cliente, 'martin', respuesta);
+        return respuesta;
+    }
 
     // ========================================================
     // PRIORIDAD DE ESTADO: ADQUISICIÓN DIRECTA
