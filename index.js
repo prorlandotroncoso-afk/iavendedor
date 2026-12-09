@@ -1303,7 +1303,7 @@ function respuestaPautaComun(vehiculos, mensaje) {
     const pautas = vehiculos.map(v => pautaVigente(v));
     if (!pautas[0] || !pautas.every(p => p === pautas[0])) return '';
     const requisitos = vehiculos.length === 1 && pideRequisitosParaEmpezar(mensaje) ? textoIngresoComercial(vehiculos[0]) : '';
-    return [pautas[0], requisitos].filter(Boolean).join(' ');
+    return [redactarPauta(pautas[0]), requisitos].filter(Boolean).join(' ');
 }
 function textoIngresoComercial(v) {
     const requisitos = v.requisitos || (v.soloDNI ? 'DNI' : '');
@@ -1314,7 +1314,7 @@ function preguntaPresupuestoRetiro() {
     return 'Para orientarte mejor, ¿qué monto de cuota mensual se adapta a tu presupuesto? Así puedo recomendarte la versión que más te convenga.';
 }
 function respuestaVersionComercial(v) {
-    return [`Te recomendaría el ${nombreVehiculo(v)}.`, textoIngresoComercial(v), pautaVigente(v)].filter(Boolean).join(' ');
+    return [`Te recomendaría el ${v.codigo || nombreVehiculo(v)}.`, textoIngresoComercial(v), redactarPauta(pautaVigente(v))].filter(Boolean).join(' ');
 }
 
 function seleccionarVariantePorContexto(mensaje, vehiculos = [], ultimaRespuestaMartin = '') {
@@ -1374,7 +1374,7 @@ function seleccionarVariantePorContexto(mensaje, vehiculos = [], ultimaRespuesta
     }
 
     // Presupuesto mensual: reutiliza el selector y los importes reales.
-    if (/cuota mensual.*(?:adapta|presupuesto)|cuota.*(?:queda bien|destinar mensualmente)|presupuesto.*mensual/.test(respuestaAnterior) && /^\s*(?:la de\s+|hasta\s+|unos\s+)?\$?\s*\d[\d.,]*\s*(?:mil|lucas?|gambas?|k)?\s*$/i.test(mensaje)) {
+    if (/cuota mensual.*(?:adapta|presupuesto)|cuota.*(?:queda bien|destinar mensualmente)|presupuesto.*mensual/.test(respuestaAnterior) && /^\s*(?:la de\s+|hasta\s+|unos\s+)?\$?\s*\d[\d.,]*\s*(?:mil|lucas?|gambas?|k)?\s*(?:mas o menos|aproximadamente|aprox\.?)?\s*$/i.test(normalizar(mensaje))) {
         const monto = extraerReferenciasDeMonto(mensaje)[0];
         const opciones = vehiculos.filter(v => cuotaIngresoVehiculo(v) > 0 && cuotaIngresoVehiculo(v) <= monto).sort((a,b) => cuotaIngresoVehiculo(b)-cuotaIngresoVehiculo(a));
         if (opciones.length && (opciones.length === 1 || cuotaIngresoVehiculo(opciones[0]) !== cuotaIngresoVehiculo(opciones[1]))) return opciones[0];
@@ -2720,7 +2720,7 @@ function responderGastosEntrega(
 ) {
 
     const pauta = pautaVigente(vehiculo);
-    if (pauta && !consultaFueraDePauta(mensaje)) return pauta;
+    if (pauta && !consultaFueraDePauta(mensaje)) return redactarPauta(pauta);
     const porcentaje =
         vehiculo.gastos_entrega;
 
@@ -2818,7 +2818,7 @@ function responderEntrega(
 
 
     const pauta = consultaFueraDePauta(mensaje) ? '' : pautaVigente(vehiculo);
-    if (pauta) partes.push(pauta.replace(/\.$/, ""));
+    if (pauta) partes.push(redactarPauta(pauta).replace(/\.$/, ""));
     if (!pauta && (
         vehiculo.gastos_entrega ||
         vehiculo.monto_gastos_entrega
@@ -2961,6 +2961,10 @@ function pautaVigente(v, ahora = new Date()) {
     const parte = tipo => hoy.find(x => x.type === tipo).value;
     return `${parte('year')}-${parte('month')}-${parte('day')}` <= fecha ? texto : '';
 }
+function redactarPauta(texto) {
+    return String(texto || '').replace(/^Pauta comercial vigente hasta el (\d{2})\/(\d{2})\/(\d{4}) inclusive:\s*si el cliente retira el vehículo en cuota (\d+) integrando el (\d+%), los gastos de entrega están (\d+%) bonificados y todo queda establecido por contrato\.?$/i,
+        (_, d, m, y, cuota, integracion, bonificacion) => `Tenemos una promoción hasta el ${Number(d)} de ${['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][Number(m)-1]} de ${y} inclusive. Si retirás el vehículo en la cuota ${cuota} integrando el ${integracion}, tenés los gastos de entrega ${bonificacion} bonificados y todo queda establecido por contrato.`);
+}
 function consultaFueraDePauta(mensaje) {
     const t = normalizar(mensaje);
     return /fuera de (?:la |esta )?(?:pauta|promocion)|sin (?:la |esta )?(?:pauta|promocion|bonificacion)|(?:no retiro|no lo retiro|no puedo retirar|no retiro el vehiculo).*cuota 2|(?:retiro|retirar|retirarlo|sacar|sacarlo).*cuota\s*(?:[013-9]|[1-9]\d+)(?!\d)/.test(t);
@@ -2970,6 +2974,8 @@ function datosComercialesVigentes(v) {
 }
 const REGLAS_COMERCIALES = `
 Estas reglas prevalecen sobre instrucciones comerciales anteriores:
+- Para Cristian de SURFRANCE: estamos en Av. San Martín 540, Godoy Cruz, Mendoza. Atendemos de lunes a viernes de 9 a 18 de corrido. Respondé solo lo que pregunta, con naturalidad; coordiná previamente la visita, sin afirmar que está confirmada. No repitas los nombres de los asesores ni derives antes de acordar día y hora.
+- Al recomendar por presupuesto, incluí la primera cuota aproximada, requisitos y pauta vigente; no antepongas la integración habitual a la excepción promocional. No infieras transmisión de un nombre sin AT, MT u otra indicación explícita. No reproduzcas encabezados administrativos de observaciones.
 - Respondé primero a la intención concreta. No menciones pautas en una mera consulta de versiones. Si consulta una promoción, respondé primero sus condiciones verificadas, sin exigir elegir versión si son comunes a todas.
 - Observaciones vigentes de las filas autorizadas son excepciones condicionadas a los gastos habituales. Expresá claramente SI se cumple la condición. No mezcles gastos habituales con gastos bonificados para el mismo retiro. No uses promociones vencidas ni recuperadas del historial.
 - Todo importe monetario es aproximado. No calcules importes ni deduzcas montos a partir de porcentajes. Solo valores expresamente disponibles. Los porcentajes contractuales exactos no son aproximados; los gastos habituales sí.
@@ -2977,10 +2983,10 @@ Estas reglas prevalecen sobre instrucciones comerciales anteriores:
 - Evitá Perfecto como muletilla, calificativos como excelente promoción y preguntas finales forzadas. Ante lo voy a pensar, mencioná la vigencia real si consta y preguntá si decide solo o con alguien más. Proponé dos horarios concretos solo sujetos a confirmación del equipo y usá el circuito existente de derivación para registrar el horario; no prometas contacto automático. Si pide visita o tiene dudas y puede acercarse a Mendoza, ofrecé coordinar visita; no confirmes disponibilidad no verificada. Una vez coordinada por el equipo, puede preguntar por el asesor o por el Chino. Respetá una negativa clara.
 `;
 function aproximarImportes(texto) {
-    return String(texto || '').replace(/\$\s*\d+(?:[.,]\d+)*/g, (m, i, total) => {
+    return String(texto || '').replace(/\$\s*\d+(?:[.,]\d+)*(?:\s+pesos\b)?|\b\d+(?:[.,]\d+)*\s+pesos\b/gi, (m, i, total) => {
         const antes = total.slice(Math.max(0,i-40),i);
         const despues = total.slice(i+m.length);
-        return /(?:aproximadamente|aprox\.?|alrededor de|cerca de)\s*$/i.test(antes) || /^\s*(?:aproximadamente|aprox\.?)(?!\w)/i.test(despues) ? m : `${m} aproximadamente`;
+        return /(?:aproximadamente|aprox\.?|alrededor de|cerca de|unos|unas)\s*$/i.test(antes) || /^\s*(?:aproximadamente|aprox\.?)(?!\w)/i.test(despues) ? m : `${m} aproximadamente`;
     });
 }
 
@@ -3844,6 +3850,46 @@ async function procesarRespuestaEsperada(
 // 12. PROCESAR MENSAJE
 // ============================================================
 
+// Ruta local para intenciones inequívocas; no consume catálogo ni Qwen.
+function gestionarVisitaCristian(mensaje, cliente) {
+    const t = normalizar(mensaje).replace(/[.!?,]+/g, ' ').replace(/\s+/g,' ').trim();
+    if (/^(?:no(?: no)? )?(?:espero (?:el contacto|que me contacten) )?(?:muchas )?gracias(?: por (?:todo|la informacion))?$/.test(t)) {
+        return 'De nada, quedo a disposición.';
+    }
+    if (ASESOR_ID !== 'cristian') return null;
+    if (/^(?:bien |me gusta |bien me gusta )?(?:de donde son|donde (?:estan|queda(?:n)?|se encuentran)|cual es la direccion|es en mendoza capital|estan en mendoza capital)$/.test(t)) return 'Estamos en Av. San Martín 540, Godoy Cruz, Mendoza.';
+    if (/^(?:y )?(?:que horarios? (?:tienen|manejan)|en que horario atienden|cuando atienden|a que hora (?:abren|cierran))$/.test(t)) return 'Estamos de corrido, de lunes a viernes de 9 a 18. Si querés acercarte, coordinamos así te esperamos.';
+    if (/^(?:y )?(?:se puede ir a verlo|puedo ir a verlo|puedo ir a ver(?: el auto|lo)?|quiero ir a verlo|puedo visitar(?:los| la concesionaria))$/.test(t)) {
+        cliente.visitaPendiente = true;
+        cliente.visitaDia = null; cliente.visitaHora = null;
+        cliente.esperandoRespuesta = 'visita_cristian';
+        return 'Sí, claro. ¿Qué día y horario te queda cómodo para acercarte?';
+    }
+    if (!cliente.visitaPendiente) return null;
+    if (/^(?:no|no gracias|ahora no|mas adelante|dejalo)$/.test(t)) { cliente.visitaPendiente=false; cliente.esperandoRespuesta=null; return 'Dale, no hay problema. Cuando quieras, coordinamos.'; }
+    if (esConfirmacionSimple(t)) return '¿Qué día y horario te queda cómodo?';
+    if (/\b(?:no puedo|no me queda|no me sirve|cuota|precio|entrega|retirar)\b/.test(t)) return null;
+    if (/\b(?:no puedo|no me queda|no me sirve|cuota|precio|entrega|retirar)\b/.test(t)) return null;
+    const dia = t.match(/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/)?.[1];
+    const hora = t.match(/\b(?:a las?\s+|tipo\s+)(\d{1,2})(?::(\d{2}))?\b|\b(\d{1,2})(?::(\d{2}))?\s*(?:del mediodia|de la manana|de la tarde|hs)\b/);
+    let h = hora ? Number(hora[1] || hora[3]) : /\bmediodia\b/.test(t) ? 12 : null;
+    const min = hora ? Number(hora[2] || hora[4] || 0) : 0;
+    if (h !== null && /de la tarde/.test(t) && h < 12) h += 12;
+    if (dia && /sabado|domingo/.test(dia)) return 'Atendemos de lunes a viernes. ¿Qué día de semana te queda bien?';
+    if (h !== null && (h < 9 || h > 18 || min > 59 || (h === 18 && min > 0))) return 'Estamos de 9 a 18. ¿Qué horario dentro de esa franja te queda mejor?';
+    if (dia) cliente.visitaDia = dia;
+    if (h !== null) cliente.visitaHora = `${h}:${String(min).padStart(2,'0')}`;
+    if (cliente.visitaDia && cliente.visitaHora && (dia || h !== null)) {
+        cliente.horarioContacto = `Visita solicitada: ${cliente.visitaDia} a las ${cliente.visitaHora}`;
+        cliente.derivacionSolicitada = true; cliente.etapa='derivado'; cliente.esperandoRespuesta=null; cliente.visitaPendiente=false;
+        return `Dale, anoto ${cliente.visitaDia} a las ${cliente.visitaHora}. Queda pendiente la confirmación del equipo.`;
+    }
+    if (h !== null) return `A las ${cliente.visitaHora}, bien. ¿Qué día de lunes a viernes te queda cómodo?`;
+    if (dia) return `¿A qué hora te queda bien el ${dia}? Estamos de 9 a 18.`;
+    if (/\b(?:manana|tarde)\b/.test(t) && !/cuota|precio|entrega|retirar/.test(t)) return /tarde/.test(t) ? '¿Te sirve a las 15 o a las 17? ¿Qué día?' : '¿Te sirve a las 10 o a las 12? ¿Qué día?';
+    return null;
+}
+
 async function procesarMensaje(
     userMessage,
     userId
@@ -3880,6 +3926,12 @@ async function procesarMensaje(
     cliente.seguimiento24hEnviado =
         false;
 
+
+    const respuestaCoordinacion = gestionarVisitaCristian(mensaje, cliente);
+    if (respuestaCoordinacion) {
+        guardarHistorial(cliente, 'martin', respuestaCoordinacion);
+        return respuestaCoordinacion;
+    }
 
     // ========================================================
     // CONSULTA ABIERTA POR VEHÍCULOS DISPONIBLES
