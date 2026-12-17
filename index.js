@@ -1298,12 +1298,12 @@ function consultaPresupuestoRetiro(mensaje) {
 function consultaPautaExplicita(mensaje) {
     return /\b(promocion|pauta|bonific\w*|gastos de entrega)\b/.test(normalizar(mensaje));
 }
-function respuestaPautaComun(vehiculos, mensaje) {
-    if (!consultaPautaExplicita(mensaje) || consultaFueraDePauta(mensaje) || !vehiculos.length) return '';
-    const pautas = vehiculos.map(v => pautaVigente(v));
+function respuestaPautaComun(vehiculos, mensaje, inicial = false) {
+    if ((!inicial && !consultaPautaExplicita(mensaje)) || consultaFueraDePauta(mensaje) || !vehiculos.length) return '';
+    const pautas = vehiculos.map(v => redactarPauta(pautaVigente(v)));
     if (!pautas[0] || !pautas.every(p => p === pautas[0])) return '';
     const requisitos = vehiculos.length === 1 && pideRequisitosParaEmpezar(mensaje) ? textoIngresoComercial(vehiculos[0]) : '';
-    return [redactarPauta(pautas[0]), requisitos].filter(Boolean).join(' ');
+    return [pautas[0], requisitos].filter(Boolean).join(' ');
 }
 function textoIngresoComercial(v) {
     const requisitos = v.requisitos || (v.soloDNI ? 'DNI' : '');
@@ -1313,8 +1313,8 @@ function textoIngresoComercial(v) {
 function preguntaPresupuestoRetiro() {
     return 'Para orientarte mejor, ¿qué monto de cuota mensual se adapta a tu presupuesto? Así puedo recomendarte la versión que más te convenga.';
 }
-function respuestaVersionComercial(v) {
-    return [`Te recomendaría el ${v.codigo || nombreVehiculo(v)}.`, textoIngresoComercial(v), redactarPauta(pautaVigente(v))].filter(Boolean).join(' ');
+function respuestaVersionComercial(v, anterior = '') {
+    return [`Te recomendaría el ${v.codigo || nombreVehiculo(v)}.`, textoIngresoComercial(v), /bonific|promocion/.test(normalizar(anterior)) ? '' : redactarPauta(pautaVigente(v))].filter(Boolean).join(' ');
 }
 
 function seleccionarVariantePorContexto(mensaje, vehiculos = [], ultimaRespuestaMartin = '') {
@@ -2425,9 +2425,9 @@ function responderInfoInicial(vehiculo) {
     const cuotaIngreso = vehiculo.cuota_1 || vehiculo.cuota1 || null;
     const requisitosTexto = String(vehiculo.requisitos || '').trim();
 
-    const partes = [
-        `¡Hola! Perfecto. Te cuento sobre el ${nombre}.`
-    ];
+    const pauta = redactarPauta(pautaVigente(vehiculo));
+    if (pauta) return `¡Hola! ¿Cómo estás? ${pauta}`;
+    const partes = [`¡Hola! ¿Cómo estás? Te cuento sobre el ${nombre}.`];
 
     if (cuotaIngreso) {
         partes.push(
@@ -2720,7 +2720,7 @@ function responderGastosEntrega(
 ) {
 
     const pauta = pautaVigente(vehiculo);
-    if (pauta && !consultaFueraDePauta(mensaje)) return redactarPauta(pauta);
+    if (pauta && !consultaFueraDePauta(mensaje) && !/\b(?:pactad[ao]s?|asegurad[ao]s?|habituales)\b/.test(normalizar(mensaje))) return redactarPauta(pauta);
     const porcentaje =
         vehiculo.gastos_entrega;
 
@@ -2817,8 +2817,8 @@ function responderEntrega(
     }
 
 
-    const pauta = consultaFueraDePauta(mensaje) ? '' : pautaVigente(vehiculo);
-    if (pauta) partes.push(redactarPauta(pauta).replace(/\.$/, ""));
+    const pauta = consultaPautaExplicita(mensaje) && !consultaFueraDePauta(mensaje) ? pautaVigente(vehiculo) : '';
+    if (pauta) return redactarPauta(pauta);
     if (!pauta && (
         vehiculo.gastos_entrega ||
         vehiculo.monto_gastos_entrega
@@ -2844,7 +2844,7 @@ function responderEntrega(
         } else if (porcentajeGastos) {
 
             partes.push(
-                `Los gastos de entrega habituales son de aproximadamente ${formatearPorcentaje(porcentajeGastos)}`
+                `Los gastos de entrega habituales son de aproximadamente ${formatearPorcentaje(porcentajeGastos)} del valor del vehículo al momento de retirarlo`
             );
 
         } else if (montoGastos) {
@@ -2962,7 +2962,14 @@ function pautaVigente(v, ahora = new Date()) {
     return `${parte('year')}-${parte('month')}-${parte('day')}` <= fecha ? texto : '';
 }
 function redactarPauta(texto) {
-    return String(texto || '').replace(/^Pauta comercial vigente hasta el (\d{2})\/(\d{2})\/(\d{4}) inclusive:\s*si el cliente retira el vehículo en cuota (\d+) integrando el (\d+%), los gastos de entrega están (\d+%) bonificados y todo queda establecido por contrato\.?$/i,
+    const base = String(texto || '');
+    const nueva = base.match(/^Pauta comercial vigente hasta el (\d{2})\/(\d{2})\/(\d{4}) inclusive:\s*si el cliente pide el vehículo en cuota (\d+), los gastos de entrega están (\d+%) bonificados y todo queda establecido por contrato\.?(?:\s*En cuota \d+ lo pide por sorteo o licitación\.?)?$/i);
+    if (nueva) {
+        const [,d,m,y,cuota,bonificacion] = nueva;
+        const mes = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][Number(m)-1];
+        return `Mirá, hasta el ${Number(d)} de ${mes} de ${y} inclusive, si solicitás el vehículo en cuota ${cuota}, tenés los gastos de entrega ${bonificacion} bonificados y todo queda establecido por contrato.`;
+    }
+    return base.replace(/^Pauta comercial vigente hasta el (\d{2})\/(\d{2})\/(\d{4}) inclusive:\s*si el cliente retira el vehículo en cuota (\d+) integrando el (\d+%), los gastos de entrega están (\d+%) bonificados y todo queda establecido por contrato\.?$/i,
         (_, d, m, y, cuota, integracion, bonificacion) => `Tenemos una promoción hasta el ${Number(d)} de ${['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][Number(m)-1]} de ${y} inclusive. Si retirás el vehículo en la cuota ${cuota} integrando el ${integracion}, tenés los gastos de entrega ${bonificacion} bonificados y todo queda establecido por contrato.`);
 }
 function consultaFueraDePauta(mensaje) {
@@ -2976,7 +2983,10 @@ const REGLAS_COMERCIALES = `
 Estas reglas prevalecen sobre instrucciones comerciales anteriores:
 - Para Cristian de SURFRANCE: estamos en Av. San Martín 540, Godoy Cruz, Mendoza. Atendemos de lunes a viernes de 9 a 18 de corrido. Respondé solo lo que pregunta, con naturalidad; coordiná previamente la visita, sin afirmar que está confirmada. No repitas los nombres de los asesores ni derives antes de acordar día y hora.
 - Al recomendar por presupuesto, incluí la primera cuota aproximada, requisitos y pauta vigente; no antepongas la integración habitual a la excepción promocional. No infieras transmisión de un nombre sin AT, MT u otra indicación explícita. No reproduzcas encabezados administrativos de observaciones.
-- Respondé primero a la intención concreta. No menciones pautas en una mera consulta de versiones. Si consulta una promoción, respondé primero sus condiciones verificadas, sin exigir elegir versión si son comunes a todas.
+- Ante interés comercial inicial por un modelo, verificá primero observaciones vigentes de Sheets y destacá el beneficio aplicable; si es común a variantes, no exijas elegir antes. Ante preguntas puntuales respondé primero lo preguntado. No enumeres planes ni modalidades alternativas sin necesidad. Si menciona una publicidad anterior incompatible con los registros actuales, explicá que esa condición no figura vigente y ofrecé solo la pauta actual verificada.
+- Diferenciá solicitar la unidad de adjudicación asegurada. No menciones sorteo o licitación salvo que pregunte cómo solicitarla o sea indispensable para no prometer entrega. Si pregunta por otras cuotas pactadas, explicá las condiciones de esas cuotas y los gastos habituales cuando la bonificación no aplica. No repitas la promoción en cada turno. No calcules integración: explicá que el porcentaje se determina sobre el valor vigente al solicitar la unidad.
+- Para Cristian: recibimos usados de hasta 10 años y hasta 120.000 km, sujetos a peritaje y tasación. No garantices llave por llave ni valor. Preguntá solo los datos faltantes. Podés ofrecer test drive gratuito y coordinar visita. No saludes con Bienvenido a SURFRANCE ni frases institucionales; presentate naturalmente si corresponde.
+- Interpretá sí, no, dale, ok, bueno y cifras aisladas según la última pregunta y el historial. No confundas aceptación de información con aceptación de contacto. No repitas preguntas contestadas. Si pide hablar con alguien o visitar, priorizá eso sobre la selección de versión. Si ya cerró, despedite brevemente.
 - Observaciones vigentes de las filas autorizadas son excepciones condicionadas a los gastos habituales. Expresá claramente SI se cumple la condición. No mezcles gastos habituales con gastos bonificados para el mismo retiro. No uses promociones vencidas ni recuperadas del historial.
 - Todo importe monetario es aproximado. No calcules importes ni deduzcas montos a partir de porcentajes. Solo valores expresamente disponibles. Los porcentajes contractuales exactos no son aproximados; los gastos habituales sí.
 - Si pregunta cuánto necesita para retirar una familia con varias versiones y no indicó presupuesto, preguntá qué cuota mensual se adapta a su presupuesto. Si responde 300, 300 lucas, 300 gambas o 300 mil en ese contexto, interpretá 300000 pesos. Recomendá una versión concreta con datos reales, sin tratar una recomendación como elección confirmada, distinguiendo cuota inicial de posteriores; no garantices que las posteriores encajen si no constan. Destacá requisitos reales y pauta vigente si corresponde. No ofrezcas alternativas de retiro antes de una objeción.
@@ -2992,7 +3002,7 @@ function aproximarImportes(texto) {
 
 function normalizarEstiloMartin(texto) {
 
-    let salida = aproximarImportes(texto).trim();
+    let salida = aproximarImportes(texto).trim().replace(/(?:¡)?bienvenid[oa] a surfrance[!.]?\s*/gi, '').trim();
 
     const reemplazos = [
         [/\btú\b/gi, 'vos'],
@@ -3854,7 +3864,7 @@ async function procesarRespuestaEsperada(
 function gestionarVisitaCristian(mensaje, cliente) {
     const t = normalizar(mensaje).replace(/[.!?,]+/g, ' ').replace(/\s+/g,' ').trim();
     if (/^(?:no(?: no)? )?(?:espero (?:el contacto|que me contacten) )?(?:muchas )?gracias(?: por (?:todo|la informacion))?$/.test(t)) {
-        return 'De nada, quedo a disposición.';
+        return '¡De nada! Que estés muy bien.';
     }
     if (ASESOR_ID !== 'cristian') return null;
     if (/^(?:bien |me gusta |bien me gusta )?(?:de donde son|donde (?:estan|queda(?:n)?|se encuentran)|cual es la direccion|es en mendoza capital|estan en mendoza capital)$/.test(t)) return 'Estamos en Av. San Martín 540, Godoy Cruz, Mendoza.';
@@ -3870,7 +3880,7 @@ function gestionarVisitaCristian(mensaje, cliente) {
     if (esConfirmacionSimple(t)) return '¿Qué día y horario te queda cómodo?';
     if (/\b(?:no puedo|no me queda|no me sirve|cuota|precio|entrega|retirar)\b/.test(t)) return null;
     if (/\b(?:no puedo|no me queda|no me sirve|cuota|precio|entrega|retirar)\b/.test(t)) return null;
-    const dia = t.match(/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/)?.[1];
+    const dia = t.match(/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/)?.[1] || (/\bmanana\b/.test(t) && !/de la manana|en la manana|por la manana/.test(t) ? 'mañana' : /\bhoy\b/.test(t) ? 'hoy' : null);
     const hora = t.match(/\b(?:a las?\s+|tipo\s+)(\d{1,2})(?::(\d{2}))?\b|\b(\d{1,2})(?::(\d{2}))?\s*(?:del mediodia|de la manana|de la tarde|hs)\b/);
     let h = hora ? Number(hora[1] || hora[3]) : /\bmediodia\b/.test(t) ? 12 : null;
     const min = hora ? Number(hora[2] || hora[4] || 0) : 0;
@@ -3887,6 +3897,28 @@ function gestionarVisitaCristian(mensaje, cliente) {
     if (h !== null) return `A las ${cliente.visitaHora}, bien. ¿Qué día de lunes a viernes te queda cómodo?`;
     if (dia) return `¿A qué hora te queda bien el ${dia}? Estamos de 9 a 18.`;
     if (/\b(?:manana|tarde)\b/.test(t) && !/cuota|precio|entrega|retirar/.test(t)) return /tarde/.test(t) ? '¿Te sirve a las 15 o a las 17? ¿Qué día?' : '¿Te sirve a las 10 o a las 12? ¿Qué día?';
+    return null;
+}
+
+function gestionarConsultaComercialCristian(mensaje, cliente) {
+    if (ASESOR_ID !== 'cristian') return null;
+    const t = normalizar(mensaje);
+    const anterior = normalizar(cliente.ultimoMensajeMartin || '');
+    if (/\b(?:cuanto|monto|importe|equivale)\b/.test(t) && /\b(?:\d+\s*%|porcentaje|anticipo|integracion)\b|\d+\s*%/.test(t) && !/gastos/.test(t)) {
+        return 'Ese porcentaje se calcula sobre el valor vigente del vehículo al momento de solicitar la unidad.';
+    }
+    if (/\b(?:reciben|recibis|toman|tomas|aceptan|aceptas)\b.*\b(?:usados?|auto|vehiculo|coche)\b|\bllave por llave\b/.test(t)) {
+        return 'Sí, tomamos vehículos de hasta 10 años de antigüedad y hasta 120.000 km, sujetos a peritaje y tasación. Contame, ¿qué vehículo tenés y de qué año es?';
+    }
+    if (/\b(?:quiero|quisiera|puedo|necesito|me gustaria)\s+(?:hablar|comunicarme)\s+con\b|\bhablar con (?:edgardo|orlando|un asesor|alguien)\b/.test(t)) {
+        cliente.esperandoRespuesta = 'horario_contacto'; cliente.derivacionSolicitada = true;
+        return 'Dale, ¿qué día y horario te queda cómodo para que te contacten?';
+    }
+    if (cliente.esperandoRespuesta === 'horario_contacto' && /\b(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|manana|hoy|mediodia|tarde|a las|tipo)\b|^\d{1,2}:\d{2}$/.test(t) && !/cuota|precio|anticipo|entrega/.test(t)) {
+        cliente.horarioContacto = mensaje; cliente.derivacionSolicitada = true; cliente.etapa = 'derivado'; cliente.esperandoRespuesta = null;
+        return 'Dale, anoto ese horario para que el equipo coordine el contacto.';
+    }
+    if (/^(?:dale|ok|bueno|si|gracias|muchas gracias)[.! ]*$/.test(t) && /queda pendiente la confirmacion|anoto ese horario|nos vemos|que estes bien/.test(anterior)) return '¡Gracias! Que estés muy bien.';
     return null;
 }
 
@@ -3927,6 +3959,8 @@ async function procesarMensaje(
         false;
 
 
+    const respuestaPrioritaria = gestionarConsultaComercialCristian(mensaje, cliente);
+    if (respuestaPrioritaria) { guardarHistorial(cliente, 'martin', respuestaPrioritaria); return respuestaPrioritaria; }
     const respuestaCoordinacion = gestionarVisitaCristian(mensaje, cliente);
     if (respuestaCoordinacion) {
         guardarHistorial(cliente, 'martin', respuestaCoordinacion);
@@ -4008,7 +4042,7 @@ async function procesarMensaje(
             cliente.esperandoRespuesta = null;
             cliente.opcionesEsperadas = [];
 
-            const respuesta = /cuota|presupuesto/.test(normalizar(cliente.ultimoMensajeMartin || '')) && extraerReferenciasDeMonto(mensaje).length ? respuestaVersionComercial(elegida) : await conversarVariantesIA(mensaje, cliente, [elegida],
+            const respuesta = /cuota|presupuesto/.test(normalizar(cliente.ultimoMensajeMartin || '')) && extraerReferenciasDeMonto(mensaje).length ? respuestaVersionComercial(elegida, cliente.ultimoMensajeMartin) : await conversarVariantesIA(mensaje, cliente, [elegida],
                 'El cliente acaba de seleccionar esta versión. Conservá su solicitud previa de información, aunque haya sido anterior a la selección.');
 
             guardarHistorial(cliente, 'martin', respuesta);
@@ -4192,8 +4226,8 @@ async function procesarMensaje(
         const buscaCuotaAccesible =
             buscaCuotaDeIngresoAccesible(mensaje);
 
-        let respuesta = respuestaPautaComun(modelosDirectosIniciales, mensaje) || (consultaPresupuestoRetiro(mensaje) ? preguntaPresupuestoRetiro() : '') || await conversarVariantesIA(mensaje, cliente, modelosDirectosIniciales,
-            'Primera consulta por una familia con varias versiones. Comprendé su necesidad; si quiere comparar o busca cuota accesible, usá solo datos reales de estas filas.');
+        let respuesta = respuestaPautaComun(modelosDirectosIniciales, mensaje, expresaInteresGeneralInicial && !pideDatoEspecificoInicial) || (consultaPresupuestoRetiro(mensaje) ? preguntaPresupuestoRetiro() : '') || await conversarVariantesIA(mensaje, cliente, modelosDirectosIniciales,
+            'Primera consulta por una familia con varias versiones. Si es interés general, verificá primero pauta vigente y destacá beneficio común sin enumerar planes innecesariamente. Si pregunta un dato puntual, respondelo con datos reales.');
 
         // Si el cliente abrió el mensaje saludando, Martín también saluda.
         // Se agrega sobre la respuesta ya resuelta sin tocar la detección de modelos.
