@@ -1301,7 +1301,9 @@ function consultaPautaExplicita(mensaje) {
 function respuestaPautaComun(vehiculos, mensaje, inicial = false) {
     if ((!inicial && !consultaPautaExplicita(mensaje)) || consultaFueraDePauta(mensaje) || !vehiculos.length) return '';
     const pautas = vehiculos.map(v => redactarPauta(pautaVigente(v)));
-    if (!pautas[0] || !pautas.every(p => p === pautas[0])) return '';
+    // Comparar beneficio comunicado, no diferencias de espacios o puntuación.
+    const canon = p => normalizar(p).replace(/\s+/g, ' ').replace(/[.!]+$/g, '').trim();
+    if (!pautas[0] || !pautas.every(p => canon(p) === canon(pautas[0]))) return '';
     const requisitos = vehiculos.length === 1 && pideRequisitosParaEmpezar(mensaje) ? textoIngresoComercial(vehiculos[0]) : '';
     return [pautas[0], requisitos].filter(Boolean).join(' ');
 }
@@ -1325,6 +1327,11 @@ function seleccionarVariantePorContexto(mensaje, vehiculos = [], ultimaRespuesta
     if (porDetalle.length === 1) return porDetalle[0];
 
     const texto = normalizar(mensaje);
+    const plan = texto.match(/\b(\d{1,3}\s*\/\s*\d{1,3})\b/);
+    if (plan) {
+        const opciones = vehiculos.filter(v => String(v.plan || '').replace(/\s/g, '') === plan[1].replace(/\s/g, ''));
+        if (opciones.length === 1) return opciones[0];
+    }
 
     // 2) Referencias naturales por posición respecto de las opciones que
     // Martín acaba de presentar. No hay nombres ni modelos hardcodeados.
@@ -3904,7 +3911,7 @@ function gestionarConsultaComercialCristian(mensaje, cliente) {
     if (ASESOR_ID !== 'cristian') return null;
     const t = normalizar(mensaje);
     const anterior = normalizar(cliente.ultimoMensajeMartin || '');
-    if (/\b(?:cuanto|monto|importe|equivale)\b/.test(t) && /\b(?:\d+\s*%|porcentaje|anticipo|integracion)\b|\d+\s*%/.test(t) && !/gastos/.test(t)) {
+    if (/\b(?:cuanto|monto|importe|equivale)\b/.test(t) && /(?:\d+\s*%|\b(?:porcentaje|anticipo|integracion)\b)/.test(t) && !/gastos/.test(t)) {
         return 'Ese porcentaje se calcula sobre el valor vigente del vehículo al momento de solicitar la unidad.';
     }
     if (/\b(?:reciben|recibis|toman|tomas|aceptan|aceptas)\b.*\b(?:usados?|auto|vehiculo|coche)\b|\bllave por llave\b/.test(t)) {
@@ -3959,6 +3966,14 @@ async function procesarMensaje(
         false;
 
 
+    // Un signo aislado no constituye una nueva intención comercial.
+    if (/^[¿?¡!.…\s]+$/.test(mensaje)) {
+        const previa = cliente.historial.slice(0, -1).reverse().find(h => h.rol === 'cliente' && !/^[¿?¡!.…\s]+$/.test(h.mensaje));
+        const contextual = previa && gestionarConsultaComercialCristian(previa.mensaje, cliente);
+        const respuesta = contextual || '¿Qué parte querés que te aclare?';
+        guardarHistorial(cliente, 'martin', respuesta);
+        return respuesta;
+    }
     const respuestaPrioritaria = gestionarConsultaComercialCristian(mensaje, cliente);
     if (respuestaPrioritaria) { guardarHistorial(cliente, 'martin', respuestaPrioritaria); return respuestaPrioritaria; }
     const respuestaCoordinacion = gestionarVisitaCristian(mensaje, cliente);
@@ -4042,7 +4057,7 @@ async function procesarMensaje(
             cliente.esperandoRespuesta = null;
             cliente.opcionesEsperadas = [];
 
-            const respuesta = /cuota|presupuesto/.test(normalizar(cliente.ultimoMensajeMartin || '')) && extraerReferenciasDeMonto(mensaje).length ? respuestaVersionComercial(elegida, cliente.ultimoMensajeMartin) : await conversarVariantesIA(mensaje, cliente, [elegida],
+            const respuesta = /^(?:si\s+)?(?:el\s+|la\s+)?(?:plan\s+)?\d{1,3}\s*\/\s*\d{1,3}[.!]?$/.test(normalizar(mensaje)) ? [textoIngresoComercial(elegida), redactarPauta(pautaVigente(elegida)) && !normalizar(cliente.ultimoMensajeMartin || '').includes(normalizar(redactarPauta(pautaVigente(elegida)))) ? redactarPauta(pautaVigente(elegida)) : ''].filter(Boolean).join(' ') : /cuota|presupuesto/.test(normalizar(cliente.ultimoMensajeMartin || '')) && extraerReferenciasDeMonto(mensaje).length ? respuestaVersionComercial(elegida, cliente.ultimoMensajeMartin) : await conversarVariantesIA(mensaje, cliente, [elegida],
                 'El cliente acaba de seleccionar esta versión. Conservá su solicitud previa de información, aunque haya sido anterior a la selección.');
 
             guardarHistorial(cliente, 'martin', respuesta);
@@ -4194,7 +4209,7 @@ async function procesarMensaje(
         contieneAlguna(
             mensaje,
             [
-                'info', 'informacion', 'quiero saber', 'quisiera saber',
+                'info', 'informacion', 'detalles', 'quiero saber', 'quisiera saber',
                 'saber mas', 'me interesa', 'interesado', 'interesada',
                 'vi el anuncio', 'vi la publicidad', 'queria consultar',
                 'quiero consultar', 'consulta'
